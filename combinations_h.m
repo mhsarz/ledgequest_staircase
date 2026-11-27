@@ -1,0 +1,1 @@
+function x = combinations_h(a, b)A = repmat(a, [size(b, 1), 1]);B = sort(repmat(b, [size(a, 1), 1]));x = [A, B];return;

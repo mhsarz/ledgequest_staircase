@@ -13,115 +13,167 @@ timestamp = datestr(now, 'yyyymmdd_HHMMSS');
 clampLo  = log10(0.1);   % ~0.1 arcsec  (sub-pixel anyway)
 clampHi  = par.startValue;   % ~400 arcsec  (hard upper limit)
 
+%% Rig settings (see rigSettings.m)
+rig = par.rig;
+
 % Screen Colour
 bg_colour = [30 30 30]; % Background colour
 
-Screen('Preference','SkipSyncTests',1); % skips various tests on the video hardware if the script works fine on your computer
-[window,rect]=Screen('OpenWindow', 0, bg_colour, [],[], 2, 4);
-Screen('BlendFunction', window, 'GL_SRC_ALPHA', 'GL_ONE_MINUS_SRC_ALPHA'); % enable anti-aliasing
-%[X,Y] = RectCenter(rect);   % set centre of screen
-XY = getCalibration;
-
 % Screen Dimensions
-viewDistance = 47;  %cm
-screenX = 1920;
-screenY = 1200;
-screenWidth = 52;
+viewDistance = rig.viewDistanceCm;  %cm
+screenX = rig.screenX;
+screenY = rig.screenY;
+screenWidth = rig.screenWidthCm;
 
 globalDepth = 0; %arcsec
 
-numDots = 8000*1.0;  % number of dots displayed to screen %  0.7 or 5600 total for Brittney's exp
-% numDots = 8000*0.4;  % number of dots displayed to screen %30% off Bob
+numDots = rig.numDots;   % same dot density (dots/deg^2) as the original 8000 dots at 1920x1200
 dotColor = 160;
-% dotSize = 10;
-dotSize = 4; % Brittney's exp was 0.4
+dotSize = rig.dotSize;   % same size in degrees as the original 4 px
 
-fixationLineThickness = 5;
-fixationLength = 120;
+fixationLineThickness = rig.fixationWidth;
+fixationLength = rig.fixationLength;
 fixationColor = [255 255 255];
-fixationTime = 1;  %second
 
 d = fixationLength/2; % half length
 fixation = [[0 0 -d d]+screenX/2; [-d d 0 0]+screenY/2 ];
 
 eyes = [0 1];
 
-% Intro screen describing/instructing about the experiment
-Screen('TextSize',window,20); % text size
+fprintf('Rig "%s": %dx%d px, %.1f cm wide, %.0f cm away -> %.1f arcsec/pixel\n', ...
+    rig.name, screenX, screenY, screenWidth, viewDistance, rig.arcsecPerPixel);
+fprintf('Dots: %d of %d px; cross %d px; eye tracking %d\n', numDots, dotSize, fixationLength, par.eyeTracking);
 
-textMode1=['You will see two fields of dots. \n One on the upper part of the screen and the other '...
-    'on the lower part of the screen. \n Please indicate whether the upper or lower dots appear '...
-    'in front (closer to you). \n If the upper dots are in front the press up arrow. \n If the lower '...
-    'dots are in front press the down arrow. \n Press any key to begin.'];
-for i = 1:2
-    Screen('SelectStereoDrawBuffer',window,eyes(i));
-    DrawFormattedText(window,textMode1,'center','center',255,1000, 1,[],5);
-end
-Screen('Flip',window);
-HideCursor;
-KbWait;
+XY = getCalibration(rig.offsetsFile);
+% gaze target = midpoint of the two eyes' cross centres
+fixTargetPx = [screenX/2 screenY/2] + (XY{1} + XY{2})/2;
 
-%% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%%%%% TEST TRIALS %%%%%
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-
-%% Initialize both staircases
+ET = [];
+window = [];
 stair = initializeStaircase(par);
-% stair2 = initializeStaircase(par2);
-
-img = [];
-
-%% Main interleaved loop
 escaped = false;
-globalTrialNumber = 0;
-while ~stair.finished
-    % Check if staircases finished
-    if stair.finished
-        break
-    end
-    
-    % Increment global trial counter
-    globalTrialNumber = globalTrialNumber + 1;
-    
-    % Run trial for selected staircase
-    [stair, escaped] = runTrial(stair, globalTrialNumber);
-    if escaped
-        break;
-    end
-    
-    WaitSecs(0.5);
-end
 
-%% Final display
-if ~escaped
-    % Exit Screen
-    Screen('TextSize',window,20); % text size
-    
-    textMode1=['Thank you for participating! \n The session is complete. \n Please inform the experimenter you are done. \n Press any key to exit.'];
-    for i = 1:2
-        Screen('SelectStereoDrawBuffer',window,eyes(i));
-        DrawFormattedText(window,textMode1,'center','center',255,1000, 1,[],5);
+try
+    Screen('Preference','SkipSyncTests',1); % skips various tests on the video hardware if the script works fine on your computer
+    [window,rect]=Screen('OpenWindow', 0, bg_colour, [],[], 2, 4);
+    Screen('BlendFunction', window, 'GL_SRC_ALPHA', 'GL_ONE_MINUS_SRC_ALPHA'); % enable anti-aliasing
+
+    if par.eyeTracking
+        ET = etInit(rig);
+        ET.sendMessage(sprintf('SESSION_START %s %s', par.subjectName, timestamp));
     end
-    Screen('Flip', window);
+
+    % Intro screen describing/instructing about the experiment
+    textMode1=['You will see two fields of dots. \n One on the upper part of the screen and the other '...
+        'on the lower part of the screen. \n Please indicate whether the upper or lower dots appear '...
+        'in front (closer to you). \n If the upper dots are in front the press up arrow. \n If the lower '...
+        'dots are in front press the down arrow. \n Press any key to begin.'];
+    drawStereoText(window, textMode1, rig);
+    Screen('Flip',window);
+    HideCursor;
     KbStrokeWait;
+
+    %% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+    %%%%% TEST TRIALS %%%%%
+    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+    img = [];
+
+    %% Main loop
+    globalTrialNumber = 0;
+    while ~stair.finished
+        % Increment global trial counter
+        globalTrialNumber = globalTrialNumber + 1;
+
+        % Run trial
+        [stair, escaped] = runTrial(stair, globalTrialNumber);
+        if escaped
+            break;
+        end
+
+        WaitSecs(0.5);
+    end
+
+    %% Final display
+    if ~escaped
+        textMode1=['Thank you for participating! \n The session is complete. \n Please inform the experimenter you are done. \n Press any key to exit.'];
+        drawStereoText(window, textMode1, rig);
+        Screen('Flip', window);
+        KbStrokeWait;
+    end
+catch err
+    % make sure the screen closes and whatever was collected gets saved
+    escaped = true;
+    fprintf(2, 'ERROR during the session: %s\n', err.message);
+    saveEverything();
+    ShowCursor; sca;
+    rethrow(err);
 end
 
 %% Cleanup
 ShowCursor;
 Screen('CloseAll');
 
-%% Package results
-allResults.staircase = stair;
-% allResults.staircase2 = stair2;
-allResults.escaped = escaped;
+saveEverything();
 
-% Save Results
-saveResultsToCSV(allResults);
-
-% Plot both staircases
-%% Plot both staircases
+% Plot staircase
 if ~escaped
     plotBothStaircases(stair);
+end
+
+%%
+function saveEverything()
+    % Package results
+    allResults.staircase = stair;
+    allResults.escaped = escaped;
+    allResults.rig = rig;
+
+    % Save Results
+    try
+        saveResultsToCSV(allResults);
+    catch saveErr
+        fprintf(2, 'Could not save the CSV results: %s\n', saveErr.message);
+        save(fullfile(pwd, sprintf('EMERGENCY_%s_%s.mat', par.subjectName, timestamp)), 'stair');
+    end
+
+    % Save gaze data (Titta .mat: samples, event messages, tracker info)
+    if ~isempty(ET)
+        try
+            ET.sendMessage('SESSION_END');
+            ET.buffer.stop('gaze');
+            dat = ET.collectSessionData();
+            ET.saveData(dat, fullfile(outputFolder(), [fileBase() '_gaze']), true);
+            fprintf('Gaze data saved to: %s\n', fullfile(outputFolder(), [fileBase() '_gaze']));
+            ET.deInit();
+        catch etErr
+            fprintf(2, 'Could not save gaze data: %s\n', etErr.message);
+        end
+        ET = [];
+    end
+end
+
+function f = outputFolder()
+    f = 'ledgeTest_staircase/ledgeTestData';
+    if ~exist(f, 'dir')
+        mkdir(f);
+    end
+end
+
+function b = fileBase()
+    % <ID>_ledge or practice_<ID>_ledge (practiceFlag 0 = practice)
+    if par.practiceFlag == 0
+        b = sprintf('practice_%s_ledge_%s', par.subjectName, timestamp);
+    else
+        b = sprintf('%s_ledge_%s', par.subjectName, timestamp);
+    end
+end
+
+function drawCross()
+    for i = 1:2
+        Screen('SelectStereoDrawBuffer',window, eyes(i));
+        Screen('FillRect', window, bg_colour);
+        Screen('DrawLines',window, fixation, fixationLineThickness, fixationColor,  XY{i});
+    end
 end
 
 %%
@@ -133,26 +185,16 @@ escaped = false;
 % Increment trial count
 stair.trialCount = stair.trialCount + 1;
 
-for i = 1:2
-    Screen('SelectStereoDrawBuffer',window, eyes(i));
-    Screen('FillRect', window, bg_colour);
-    Screen('DrawLines',window, fixation, fixationLineThickness, fixationColor,  XY{i});
+%% Fixation (eye-tracker gated when eye tracking is on)
+fixRes = etWaitForFixation(ET, window, rig, @drawCross, fixTargetPx, ...
+                        sprintf('trial %d', globalTrialNumber), bg_colour);
+if fixRes.escaped
+    stair.trialCount = stair.trialCount - 1;
+    escaped = true;
+    return;
 end
-Screen('Flip',window);
-WaitSecs(fixationTime);
 
 %% Draw Stimulus
-    
-%%%%% DRAW DOTS %%%%%
-% Get disparity from QUEST (in log arcsec)
-% tTest = QuestQuantile(stair.q);
-% disparity_arcsec = 10^tTest;
-% stair.currentValueUnsigned = disparity_arcsec;
-% stair.currentValue = disparity_arcsec * (2*randi([0, 1]) - 1); % randomly select cross or uncrossed
-% 
-% currentDisparity = deg2pix(stair.currentValue/60/60, viewDistance, screenWidth, screenX);
-
-
 
 % Buffer or Real Trials
 if stair.trialCount <= stair.bufferTrials
@@ -160,7 +202,7 @@ if stair.trialCount <= stair.bufferTrials
     stair.currentValueUnsigned = stair.bufferCurrentValue;
     stair.currentValue = stair.bufferCurrentValue * (2*randi([0, 1]) - 1);
     currentDisparity = deg2pix(stair.currentValue/60/60, viewDistance, screenWidth, screenX);
-else 
+else
     % Get disparity from QUEST (in log arcsec)
     % This fixes the offset of the first value (with quantile it's tGuess + offset)
     if stair.trialCount == stair.bufferTrials + 1  % if First QUEST trial
@@ -173,7 +215,6 @@ else
         pdCenter = (2 * finalBufferValue + lowerBound) / 2;
         pdRange = 2 * finalBufferValue - lowerBound;
         dynamicTGuessSd = finalBufferValue / 4;
-        % stair.q = QuestCreate(finalBufferValue, stair.tGuessSd, stair.pThreshold, stair.beta, stair.delta, stair.gamma, [], finalBufferValue*2); % Initialize Quest Staircase
         stair.q = QuestCreate(pdCenter, dynamicTGuessSd, stair.pThreshold, stair.beta, stair.delta, stair.gamma, [], pdRange);
         stair.q.tGuess = finalBufferValue;
         tTest = stair.q.tGuess;  % or QuestMean(stair.q)
@@ -185,22 +226,14 @@ else
         % with what was actually presented.
         tTest = max(min(tTest, clampHi), clampLo);
     end
-    % tTest = QuestQuantile(stair.q);
     disparity_arcsec = 10^tTest;
     stair.currentValueUnsigned = disparity_arcsec;
     stair.currentValue = disparity_arcsec * (2*randi([0, 1]) - 1); % randomly select cross or uncrossed
-    
+
     currentDisparity = deg2pix(stair.currentValue/60/60, viewDistance, screenWidth, screenX);
 end
 
-
-
-
-
-
-
-
-% Define Dot Coordinates  
+% Define Dot Coordinates
 globalDisparity = deg2pix(globalDepth/60/60, viewDistance, screenWidth, screenX);
 dots = generateDots(numDots, screenX, screenY, currentDisparity, globalDisparity);
 
@@ -210,17 +243,23 @@ for i = 1:2
     Screen('DrawDots', window, dots{i}, dotSize, dotColor, XY{i},1);
 end
 t0 = clock; % mark the time that the stimulus gets presented
-Screen('Flip',window);
-
-r = kbresponse;
-%r=1;
-%im = Screen('GetImage', window);
-%img{trial} = im(1:par.screenY/2, :, 1);
-
-if r==0
-    sca; Screen('CloseAll'); return;
+tStim = Screen('Flip',window);
+if ~isempty(ET)
+    ET.sendMessage(sprintf('STIM_ON trial %d disparity %.4f', globalTrialNumber, stair.currentValue), tStim);
 end
+
+r = kbresponse;   % 1 = down arrow, 2 = up arrow, 0 = Esc
 t1 = clock;
+if ~isempty(ET)
+    ET.sendMessage(sprintf('RESPONSE trial %d key %d', globalTrialNumber, r));
+end
+
+if r == 0
+    % Esc: end the session cleanly (the trial is not recorded)
+    stair.trialCount = stair.trialCount - 1;
+    escaped = true;
+    return;
+end
 
 % Record trial data
 stair.trials(end+1) = stair.currentValueUnsigned;
@@ -228,10 +267,14 @@ stair.responses(end+1) = r;
 stair.globalTrialNumbers(end+1) = globalTrialNumber;
 stair.reactionTimes(end+1) = etime(t1,t0); % Response time is the time elapsed from presentation of stimulus to the response
 
-if r == -1
-    escaped = true;
-    return;
-end
+% Record fixation for this trial
+stair.fixAchieved(end+1) = fixRes.achieved;
+stair.fixBypassed(end+1) = fixRes.bypassed;
+stair.fixTimeouts(end+1) = fixRes.timeouts;
+stair.fixTimeS(end+1)    = fixRes.fixTimeS;
+stair.fixMeanDistDeg(end+1) = fixRes.meanDistDeg;
+stair.fixSpreadLDeg(end+1)  = fixRes.spreadLDeg;
+stair.fixSpreadRDeg(end+1)  = fixRes.spreadRDeg;
 
 % Determine if response was correct
 if (stair.currentValue>=0 && r==1) || (stair.currentValue < 0 && r==2)
@@ -243,9 +286,6 @@ end
 % Record correctness
 stair.correctness(end+1) = isCorrect;
 
-% % Update QUEST
-% stair.q = QuestUpdate(stair.q, tTest, isCorrect);
-
 % Update QUEST or Buffer
 if stair.trialCount <= stair.bufferTrials % Buffer trials - simple staircase
     if isCorrect
@@ -253,18 +293,19 @@ if stair.trialCount <= stair.bufferTrials % Buffer trials - simple staircase
     else
         stair.bufferCurrentValue = stair.bufferCurrentValue + stair.bufferStep;
     end
+    stair.trialSD(end+1) = NaN;   % no QUEST yet: keeps the columns the same length
 else  % QUEST trials
     stair.q = QuestUpdate(stair.q, tTest, isCorrect);
     fprintf('Trial %d | QUEST: SD %.4f log-arcsec\n', stair.trialCount, QuestSd(stair.q));
-    
+
     stair.trialSD(end+1) = 10^QuestSd(stair.q);
-    
+
     if stair.trialCount >= 20 && QuestSd(stair.q) <= 0.15
         stair.finished = true;
         fprintf('Trial %d | QUEST: SD %.4f log-arcsec, reached threshold so we quit\n', stair.trialCount, QuestSd(stair.q));
         threshold_log = QuestMean(stair.q);
         threshold_sd = QuestSd(stair.q);
-        stair.threshold = 10^threshold_log; 
+        stair.threshold = 10^threshold_log;
         stair.thresholdSD = 10^threshold_sd;
         stair.quest = stair.q;
     end
@@ -275,16 +316,16 @@ for i = 1:2
     Screen('SelectStereoDrawBuffer',window,eyes(i));
     Screen('FillRect',window,bg_colour);
 end
-Screen('Flip', window); 
+Screen('Flip', window);
 
 % Check max trials
 if stair.trialCount == stair.params.maxTrials
     stair.finished = true;
     fprintf('%s: Maximum trials reached\n', stair.params.name);
-    
+
     threshold_log = QuestMean(stair.q);
     threshold_sd = QuestSd(stair.q);
-    stair.threshold = 10^threshold_log; 
+    stair.threshold = 10^threshold_log;
     stair.thresholdSD = 10^threshold_sd;
     stair.quest = stair.q;
 end
@@ -306,7 +347,7 @@ title('Disparity Threshold');
 grid on;
 % add threshold line (yline requires R2018b+; using plot for R2016b compatibility)
 hold on
-threshVal1 = -10.^QuestMean(stair.q);
+threshVal1 = 10.^QuestMean(stair.q);
 xlims1 = xlim;
 plot(xlims1, [threshVal1 threshVal1], 'r--', 'LineWidth', 2);
 text(xlims1(2), threshVal1, 'Final Estimate', 'Color', 'r', 'VerticalAlignment', 'bottom');
@@ -316,13 +357,9 @@ subplot(1,3,2);
 if stair.practiceFlag == 0
     lastTrials = (length(stair.trials)):length(stair.trials);
 else
-    lastTrials = (length(stair.trials)-10):length(stair.trials);
+    lastTrials = max(1, length(stair.trials)-10):length(stair.trials);
 end
 plot(lastTrials, stair.trials(lastTrials), 'b-o', 'MarkerSize', 4);
-% ax.YAxis.Exponent requires R2018b+; use manual tick formatting instead
-ax = gca;
-yTickVals = get(ax, 'YTick');
-set(ax, 'YTickLabel', arrayfun(@(v) sprintf('%.4g', v), yTickVals, 'UniformOutput', false));
 xlabel('Trial Number');
 ylabel('Disparity (arcsec)');
 title('Disparity Threshold');
@@ -337,6 +374,13 @@ plot(xlims2, [threshMean2  threshMean2],  'r--', 'LineWidth', 2);
 text(xlims2(2), threshMean2, 'Final Estimate', 'Color', 'r', 'VerticalAlignment', 'bottom');
 plot(xlims2, [threshLow2   threshLow2],   'r:',  'LineWidth', 1.5);
 plot(xlims2, [threshHigh2  threshHigh2],  'r:',  'LineWidth', 1.5);
+% format the tick labels only after everything is drawn, so they match the final axis limits
+% (drawnow makes MATLAB recompute the limits with the threshold lines included before they are frozen)
+ax = gca;
+drawnow;
+set(ax, 'YLimMode', 'manual', 'YTickMode', 'manual');
+yTickVals = get(ax, 'YTick');
+set(ax, 'YTickLabel', arrayfun(@(v) sprintf('%.4g', v), yTickVals, 'UniformOutput', false));
 
 % Plot 3: Poster probability distribution
 subplot(1,3,3);
@@ -359,62 +403,54 @@ title('Posterior Distribution');
 legend('PDF', 'Threshold Estimate', 'Location', 'best');
 grid on;
 
-subfolder = 'ledgeTest_staircase/ledgeTestData';
-
-if ~exist(subfolder, 'dir')
-    mkdir(subfolder);
-end
-
-if stair.practiceFlag == 0
-    filename = fullfile(subfolder,sprintf('practice_%s_ledge_%s.png', stair.subjectName, timestamp));
-else
-    filename = fullfile(subfolder,sprintf('%s_ledge_%s.png', stair.subjectName, timestamp));
-end
-saveas(gcf, filename);
+saveas(gcf, fullfile(outputFolder(), [fileBase() '.png']));
 
 end
 
 function saveResultsToCSV(allResults)
 % Save staircase results to CSV files
 
-subfolder = 'ledgeTest_staircase/ledgeTestData';
-if ~exist(subfolder, 'dir')
-    mkdir(subfolder);
-end
+subfolder = outputFolder();
+s = allResults.staircase;
 
 % Save summary data
 % Note: writecell requires R2019a+; using manual fprintf for R2016b compatibility
-if allResults.staircase.practiceFlag == 0
-    summaryFilename = fullfile(subfolder,sprintf('practice_%s_ledge_staircase_summary_%s.csv', allResults.staircase.subjectName, timestamp));
+if s.practiceFlag == 0
+    summaryFilename = fullfile(subfolder,sprintf('practice_%s_ledge_staircase_summary_%s.csv', s.subjectName, timestamp));
 else
-    summaryFilename = fullfile(subfolder,sprintf('%s_ledge_staircase_summary_%s.csv', allResults.staircase.subjectName, timestamp));
+    summaryFilename = fullfile(subfolder,sprintf('%s_ledge_staircase_summary_%s.csv', s.subjectName, timestamp));
 end
 fid = fopen(summaryFilename, 'w');
-fprintf(fid, 'ThresholdArcsec,ThresholdSDArcsec,Beta,Delta,Gamma,NumTrials\n');
-fprintf(fid, '%f,%f,%f,%f,%f,%d\n', ...
-    allResults.staircase.threshold, allResults.staircase.thresholdSD, ...
-    allResults.staircase.beta, allResults.staircase.delta, ...
-    allResults.staircase.gamma, allResults.staircase.trialCount);
+fprintf(fid, 'ThresholdArcsec,ThresholdSDArcsec,Beta,Delta,Gamma,NumTrials,Rig,EyeTracking,ArcsecPerPixel,Escaped\n');
+fprintf(fid, '%f,%f,%f,%f,%f,%d,%s,%d,%f,%d\n', ...
+    s.threshold, s.thresholdSD, s.beta, s.delta, s.gamma, s.trialCount, ...
+    allResults.rig.name, par.eyeTracking, allResults.rig.arcsecPerPixel, allResults.escaped);
 fclose(fid);
 fprintf('Summary saved to: %s\n', summaryFilename);
 
-% Save detailed trial-by-trial data for Staircase 1
-if ~isempty(allResults.staircase.trials)
-    if allResults.staircase.practiceFlag == 0
-        detailFilename1 = fullfile(subfolder,sprintf('practice_%s_ledge_stair_trials_%s.csv', allResults.staircase.subjectName, timestamp));
-        Filename1 = strcat(fullfile(subfolder,sprintf('practice_%s_ledge_stair_trials_%s', allResults.staircase.subjectName, timestamp)));
+% Save detailed trial-by-trial data
+if ~isempty(s.trials)
+    if s.practiceFlag == 0
+        detailFilename1 = fullfile(subfolder,sprintf('practice_%s_ledge_stair_trials_%s.csv', s.subjectName, timestamp));
+        Filename1 = fullfile(subfolder,sprintf('practice_%s_ledge_stair_trials_%s', s.subjectName, timestamp));
     else
-        detailFilename1 = fullfile(subfolder,sprintf('%s_ledge_stair_trials_%s.csv', allResults.staircase.subjectName, timestamp));
-        Filename1 = strcat(fullfile(subfolder,sprintf('%s_ledge_stair_trials_%s', allResults.staircase.subjectName, timestamp)));
+        detailFilename1 = fullfile(subfolder,sprintf('%s_ledge_stair_trials_%s.csv', s.subjectName, timestamp));
+        Filename1 = fullfile(subfolder,sprintf('%s_ledge_stair_trials_%s', s.subjectName, timestamp));
     end
-    maxTrials1 = length(allResults.staircase.trials);
-    
-    trialTable1 = table(allResults.staircase.globalTrialNumbers', (1:maxTrials1)', allResults.staircase.trials', ...
-                       allResults.staircase.responses', allResults.staircase.correctness', allResults.staircase.reactionTimes',allResults.staircase.trialSD', ...
-                       'VariableNames', {'GlobalTrialNumber', 'StaircaseTrialNumber', 'DisparityArcSec', 'Response', 'Correct', 'ReactionTimeS', 'TrialSD'});
+    n = length(s.trials);
+    col = @(v) reshape(v(1:n), [], 1);   % all columns the same length
+
+    trialTable1 = table(col(s.globalTrialNumbers), (1:n)', col(s.trials), ...
+                       col(s.responses), col(s.correctness), col(s.reactionTimes), col(s.trialSD), ...
+                       col(s.fixAchieved), col(s.fixBypassed), col(s.fixTimeouts), col(s.fixTimeS), ...
+                       col(s.fixMeanDistDeg), col(s.fixSpreadLDeg), col(s.fixSpreadRDeg), ...
+                       'VariableNames', {'GlobalTrialNumber', 'StaircaseTrialNumber', 'DisparityArcSec', ...
+                       'Response', 'Correct', 'ReactionTimeS', 'TrialSD', ...
+                       'FixAchieved', 'FixBypassed', 'FixTimeouts', 'FixTimeS', ...
+                       'FixMeanErrDeg', 'FixSpreadLDeg', 'FixSpreadRDeg'});
     writetable(trialTable1, detailFilename1);
     save(Filename1, 'stair');
-    fprintf('Staircase 1 trials saved to: %s\n', detailFilename1);
+    fprintf('Trials saved to: %s\n', detailFilename1);
 end
 end
 
@@ -425,14 +461,12 @@ stair.params = params;
 stair.startValue = params.startValue;
 stair.currentValue = params.startValue;
 stair.currentValueUnsigned = params.startValue;
-% stair.direction = params.startDirection;
 stair.range = params.range;
 stair.tGuessSd = params.tGuessSd; % Standard deviation of guess (log scale)
 stair.pThreshold = params.pThreshold; % Threshold criterion (75% correct)
 stair.beta = params.beta; % Steepness of psychometric function
 stair.delta = params.delta; % Lapse rate
 stair.gamma = params.gamma; % Guess rate (0.5 for 2AFC)
-% stair.q = QuestCreate(stair.currentValue, stair.tGuessSd, stair.pThreshold, stair.beta, stair.delta, stair.gamma, [], stair.range);
 stair.normalizePdf = 1; % Normalize pdf for better performance
 stair.subjectName = params.subjectName;
 stair.trialCount = 0;
@@ -446,6 +480,13 @@ stair.correctness = [];
 stair.globalTrialNumbers = [];
 stair.reactionTimes = [];
 stair.trialSD = [];
+stair.fixAchieved = [];
+stair.fixBypassed = [];
+stair.fixTimeouts = [];
+stair.fixTimeS = [];
+stair.fixMeanDistDeg = [];
+stair.fixSpreadLDeg = [];
+stair.fixSpreadRDeg = [];
 stair.threshold = NaN;
 stair.thresholdSD = NaN;
 stair.finished = false;
